@@ -15,6 +15,16 @@ int  serial_is_open(void);
 int  serial_send_angles(const int angles[NUM_FINGERS]);
 void serial_close(void);
 
+/* Game sound effects (WAV files played through Windows MCI).
+ * Sounds 0..4 are the lane notes, AUDIO_MISS is the miss buzz. */
+#define AUDIO_MISS   5
+#define AUDIO_COUNT  6
+/* Looks for assets/sounds next to the program and opens what it finds.
+ * Returns how many of the AUDIO_COUNT sounds loaded (0 means silent mode). */
+int  audio_init(void);
+void audio_play(int sound);      /* non-blocking; ignored if not loaded */
+void audio_close(void);
+
 /* Localhost TCP server the Python vision process connects to. */
 int  net_start(unsigned short port);
 /* Non-blocking. Returns 1 if a new "C a b c d e" frame arrived

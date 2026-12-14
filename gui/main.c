@@ -12,7 +12,7 @@
 #include <string.h>
 
 #include "io.h"
-#include "asteroids.h"
+#include "rhythm.h"
 
 static void launch_secret(void);
 
@@ -23,6 +23,7 @@ static const int CLOSED_ANGLE[NUM_FINGERS] = { 150, 150, 150, 150, 150 };
 #define DEFAULT_TCP_PORT  5005
 #define TICK_MS           20      /* servo update period                  */
 #define MAX_STEP_DEG      4.0     /* max deg moved per tick (200 deg/s)   */
+#define GAME_STEP_DEG     30.0    /* faster ramp while the rhythm game is open */
 #define NUDGE_DEG         5       /* arrow key step                       */
 #define SIGNAL_TIMEOUT_MS 500     /* vision considered lost after this    */
 
@@ -42,6 +43,8 @@ static unsigned long long last_rx = 0;
 static int    have_rx = 0;
 static int    last_curl[NUM_FINGERS];
 static char   msg[96] = "";
+static double max_step = MAX_STEP_DEG;   /* current ramp limit, deg per tick */
+static int    demo_active = 0;           /* rhythm demo drives the fingers   */
 
 static int is_closed(int i)
 {
@@ -110,8 +113,8 @@ static void tick(unsigned long long now)
 
     for (i = 0; i < NUM_FINGERS; i++) {
         double d = tgt[i] - cur[i];
-        if (d > MAX_STEP_DEG)       d = MAX_STEP_DEG;
-        else if (d < -MAX_STEP_DEG) d = -MAX_STEP_DEG;
+        if (d > max_step)       d = max_step;
+        else if (d < -max_step) d = -max_step;
         cur[i] += d;
         out[i] = (int)(cur[i] + 0.5);
         if (out[i] != last_sent[i])
@@ -139,7 +142,7 @@ static void service(void)
         last_rx = now;
         have_rx = 1;
         memcpy(last_curl, frame, sizeof frame);
-        if (auto_mode) {
+        if (auto_mode && !demo_active) {
             for (i = 0; i < NUM_FINGERS; i++)
                 tgt[i] = clamp_angle(i, OPEN_ANGLE[i] +
                     (CLOSED_ANGLE[i] - OPEN_ANGLE[i]) * frame[i] / 100);
@@ -152,9 +155,67 @@ static void service(void)
     }
 }
 
+/* ---- hooks for the rhythm game ---- */
+static int saved_auto = 0;
+
+static int host_signal_ok(void)
+{
+    return signal_ok(io_millis());
+}
+
+static void host_get_curl(int curl[NUM_FINGERS])
+{
+    memcpy(curl, last_curl, sizeof(int) * NUM_FINGERS);
+}
+
+/* Auto mode makes the robot hand mirror the player while they play. The
+ * ramp is faster so fingers can keep up with the music. */
+static void host_enter(void)
+{
+    saved_auto = auto_mode;
+    set_auto(1);
+    max_step = GAME_STEP_DEG;
+}
+
+static void host_leave(void)
+{
+    demo_active = 0;
+    max_step = MAX_STEP_DEG;
+    /* Switch auto off without freezing the fingers in place: they finish
+     * moving to their current targets (an open hand after a demo), so
+     * nothing is left stuck half-closed. */
+    if (!saved_auto)
+        auto_mode = 0;
+}
+
+/* Demo mode: the game plays itself and moves the robot fingers directly. */
+static void host_set_demo(int on)
+{
+    int i;
+    demo_active = on;
+    for (i = 0; i < NUM_FINGERS; i++)       /* start and end with an open hand */
+        tgt[i] = OPEN_ANGLE[i];
+}
+
+static void host_press(int lane, int down)
+{
+    if (lane < 0 || lane >= NUM_FINGERS)
+        return;
+    tgt[lane] = down ? CLOSED_ANGLE[lane] : OPEN_ANGLE[lane];
+}
+
 static void launch_secret(void)
 {
-    asteroids_run(service);
+    RhythmHost host;
+    memset(&host, 0, sizeof host);
+    host.service   = service;
+    host.signal_ok = host_signal_ok;
+    host.get_curl  = host_get_curl;
+    host.enter     = host_enter;
+    host.leave     = host_leave;
+    host.press     = host_press;
+    host.set_demo  = host_set_demo;
+    rhythm_run(&host);
     wtimeout(stdscr, TICK_MS);
     flushinp();
     clear();

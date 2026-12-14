@@ -1,5 +1,6 @@
 #include <winsock2.h>
 #include <windows.h>
+#include <mmsystem.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -81,6 +82,87 @@ void serial_close(void)
     if (g_serial != INVALID_HANDLE_VALUE) {
         CloseHandle(g_serial);
         g_serial = INVALID_HANDLE_VALUE;
+    }
+}
+
+/* ---------- audio (MCI) ---------- */
+
+/* One MCI alias per sound, so different notes can play at the same time. */
+static const char *SOUND_FILES[AUDIO_COUNT] = {
+    "lane0.wav", "lane1.wav", "lane2.wav", "lane3.wav", "lane4.wav", "miss.wav"
+};
+static int g_sound_open[AUDIO_COUNT];
+
+static int file_exists(const char *path)
+{
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* Finds the sounds folder: next to the program's parent folder (gui\..),
+ * next to the program, or under the current directory. */
+static int find_sounds_dir(char *out, size_t size)
+{
+    char exe[MAX_PATH], cand[MAX_PATH + 32], file[MAX_PATH + 64], *slash;
+    const char *suffix[] = { "\\..\\assets\\sounds", "\\assets\\sounds" };
+    size_t i;
+
+    if (GetModuleFileNameA(NULL, exe, sizeof exe) > 0) {
+        slash = strrchr(exe, '\\');
+        if (slash)
+            *slash = '\0';
+        for (i = 0; i < sizeof suffix / sizeof suffix[0]; i++) {
+            snprintf(cand, sizeof cand, "%s%s", exe, suffix[i]);
+            snprintf(file, sizeof file, "%s\\%s", cand, SOUND_FILES[0]);
+            if (file_exists(file) && GetFullPathNameA(cand, (DWORD)size, out, NULL))
+                return 1;
+        }
+    }
+    if (file_exists("assets\\sounds\\lane0.wav") &&
+        GetFullPathNameA("assets\\sounds", (DWORD)size, out, NULL))
+        return 1;
+    return 0;
+}
+
+int audio_init(void)
+{
+    char dir[MAX_PATH], cmd[MAX_PATH + 64];
+    int i, loaded = 0;
+
+    audio_close();
+    if (!find_sounds_dir(dir, sizeof dir))
+        return 0;
+    for (i = 0; i < AUDIO_COUNT; i++) {
+        snprintf(cmd, sizeof cmd, "open \"%s\\%s\" type waveaudio alias rhy%d",
+                 dir, SOUND_FILES[i], i);
+        if (mciSendStringA(cmd, NULL, 0, NULL) == 0) {
+            g_sound_open[i] = 1;
+            loaded++;
+        }
+    }
+    return loaded;
+}
+
+void audio_play(int sound)
+{
+    char cmd[48];
+    if (sound < 0 || sound >= AUDIO_COUNT || !g_sound_open[sound])
+        return;
+    snprintf(cmd, sizeof cmd, "seek rhy%d to start", sound);
+    mciSendStringA(cmd, NULL, 0, NULL);
+    snprintf(cmd, sizeof cmd, "play rhy%d", sound);   /* no "wait": returns at once */
+    mciSendStringA(cmd, NULL, 0, NULL);
+}
+
+void audio_close(void)
+{
+    char cmd[32];
+    int i;
+    for (i = 0; i < AUDIO_COUNT; i++) {
+        if (g_sound_open[i]) {
+            snprintf(cmd, sizeof cmd, "close rhy%d", i);
+            mciSendStringA(cmd, NULL, 0, NULL);
+            g_sound_open[i] = 0;
+        }
     }
 }
 
